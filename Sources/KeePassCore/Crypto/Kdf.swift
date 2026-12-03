@@ -18,7 +18,7 @@ public struct KdfParameters: Sendable, Equatable {
     /// Argon2 version (0x10 or 0x13).
     public var version: UInt32
 
-    // KeePassDX defaults (database/crypto/kdf/AesKdf.kt, Argon2Kdf.kt).
+    // Defaults for new databases.
     static let defaultAesRounds: UInt64 = 500_000
     static let defaultArgon2Iterations: UInt64 = 3
     static let defaultArgon2Memory: UInt64 = 16 * 1024 * 1024   // 16 MiB
@@ -41,14 +41,14 @@ public struct KdfParameters: Sendable, Equatable {
         self.version = version
     }
 
-    /// Argon2id, 3 iterations, 16 MiB, 4 lanes, v0x13, random 32-byte salt (KeePassDX defaults).
+    /// Argon2id, 3 iterations, 16 MiB, 4 lanes, v0x13, random 32-byte salt (the default for new databases).
     public static func defaultArgon2id() -> KdfParameters {
         KdfParameters(kind: .argon2id, salt: Random.bytes(32), rounds: defaultAesRounds,
                       iterations: defaultArgon2Iterations, memory: defaultArgon2Memory,
                       parallelism: defaultArgon2Parallelism, version: argon2MaxVersion)
     }
 
-    /// AES-KDF, 500 000 rounds, random 32-byte seed (KeePassDX defaults).
+    /// AES-KDF, 500 000 rounds, random 32-byte seed (the default for new databases).
     public static func defaultAesKdf() -> KdfParameters {
         KdfParameters(kind: .aesKdf, salt: Random.bytes(32), rounds: defaultAesRounds,
                       iterations: defaultArgon2Iterations, memory: defaultArgon2Memory,
@@ -144,7 +144,7 @@ public struct KdfParameters: Sendable, Equatable {
 
 enum AesKdf {
     /// KeePass AES-KDF: AES-256-ECB encrypt the key `rounds` times with `seed`, then SHA-256.
-    /// Non-32-byte seeds/keys are hashed first (as KeePassDX does).
+    /// Non-32-byte seeds/keys are hashed first (SHA-256).
     static func transform(key: Data, seed: Data, rounds: UInt64) throws -> Data {
         let s = seed.count == 32 ? seed : Hash.sha256(seed)
         let k = key.count == 32 ? key : Hash.sha256(key)

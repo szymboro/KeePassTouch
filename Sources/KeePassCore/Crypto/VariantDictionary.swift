@@ -41,7 +41,7 @@ public struct VariantDictionary: Sendable, Equatable {
     }
 
     /// Parses a serialized dictionary. Entries with unknown type codes (or with a wrong length for a
-    /// fixed-size type) are skipped, matching KeePassDX.
+    /// fixed-size type) are skipped, so files from newer writers still open.
     public init(data: Data) throws {
         let b = [UInt8](data)
         var pos = 0

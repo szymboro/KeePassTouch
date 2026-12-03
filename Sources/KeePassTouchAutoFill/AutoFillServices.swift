@@ -115,12 +115,11 @@ enum QuickUnlockError: LocalizedError {
 }
 
 enum QuickUnlockStore {
-    private struct Payload: Decodable { var password: String?; var yubiKeyResponse: String? }
+    private struct Payload: Decodable { var password: String? }
 
-    /// Quick-unlock item contents. `yubiKeyResponse` is present only if "Remember YubiKey response" is on.
+    /// Quick-unlock item contents.
     struct Credential: Sendable {
         var password: String?
-        var yubiKeyResponse: Data?
     }
 
     private static func baseQuery(for id: UUID, group: String) -> [String: Any] {
@@ -224,8 +223,7 @@ enum QuickUnlockStore {
             case errSecSuccess:
                 guard let data = result as? Data,
                       let payload = try? JSONDecoder().decode(Payload.self, from: data) else { throw QuickUnlockError.notFound }
-                return Credential(password: payload.password,
-                                  yubiKeyResponse: payload.yubiKeyResponse.flatMap { Data(base64Encoded: $0) })
+                return Credential(password: payload.password)
             case errSecUserCanceled:
                 throw QuickUnlockError.cancelled
             case errSecItemNotFound, errSecAuthFailed:

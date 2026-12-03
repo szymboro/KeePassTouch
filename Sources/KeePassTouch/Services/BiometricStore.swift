@@ -4,18 +4,9 @@ import Security
 
 /// Credentials saved for biometric quick unlock.
 /// The key file comes from the RecentDatabase bookmark, so only the password is stored.
-/// JSON: { "password": String?, "yubiKeyResponse": base64? } (shared with the AutoFill extension).
+/// JSON: { "password": String? } (shared with the AutoFill extension).
 struct StoredCredential: Codable, Sendable {
     var password: String?
-    /// Base64 HMAC-SHA1 response of the YubiKey; present only when `YubiKeySlotConfig.rememberResponse` is on.
-    var yubiKeyResponse: String?
-
-    init(password: String?, yubiKeyResponse: Data? = nil) {
-        self.password = password
-        self.yubiKeyResponse = yubiKeyResponse?.base64EncodedString()
-    }
-
-    var yubiKeyResponseData: Data? { yubiKeyResponse.flatMap { Data(base64Encoded: $0) } }
 }
 
 enum BiometricError: LocalizedError {

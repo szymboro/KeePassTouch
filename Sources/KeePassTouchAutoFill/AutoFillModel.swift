@@ -47,7 +47,6 @@ struct AutoFillActions {
 enum AutoFillError: LocalizedError {
     case kdfMemoryTooHigh(name: String, memory: UInt64)
     case noKey
-    case yubiKeyRequired
 
     var errorDescription: String? {
         switch self {
@@ -56,8 +55,6 @@ enum AutoFillError: LocalizedError {
             return "Database KDF memory too high for AutoFill (\(name), \(mib) MiB; limit \(AutoFillModel.maxKdfMemory / (1024 * 1024)) MiB). Lower it in database settings."
         case .noKey:
             return "Enter the master password or select a key file in KeePassTouch."
-        case .yubiKeyRequired:
-            return "This database needs your YubiKey. Turn on 'Remember YubiKey response' in KeePassTouch, or unlock in the app."
         }
     }
 }
@@ -92,7 +89,7 @@ final class AutoFillModel {
     var rememberWithBiometrics = true
     var canOfferRemember: Bool {
         guard let selected else { return false }
-        return !hasQuickUnlock && selected.yubiKey == nil && QuickUnlockStore.biometryAvailable
+        return !hasQuickUnlock && QuickUnlockStore.biometryAvailable
     }
 
     /// Snapshot of entries after unlock. The Database object itself is not retained.
@@ -195,10 +192,9 @@ final class AutoFillModel {
         if let key = Self.unlockedSessionKey(for: db.id) {
             // Unlocked in the app and not locked yet: open with that key, no prompt.
             autoQuickUnlockTried = true
-            Task { await performUnlock(db: db, password: nil, yubiKeyResponse: nil, sessionKey: key) }
+            Task { await performUnlock(db: db, password: nil, sessionKey: key) }
             return
         }
-        if db.yubiKey != nil && !hasQuickUnlock { errorMessage = AutoFillError.yubiKeyRequired.errorDescription }
     }
 
     /// Key of the database while it is unlocked in the app (see UnlockedSessionStore), plus the KDF
@@ -231,7 +227,7 @@ final class AutoFillModel {
         guard let key = unlockedSessionKey(for: databaseID),
               let db = AutoFillRecents.load().first(where: { $0.id == databaseID }) else { return nil }
         do {
-            let snapshot = try openDatabase(db: db, password: nil, yubiKeyResponse: nil, sessionKey: key)
+            let snapshot = try openDatabase(db: db, password: nil, sessionKey: key)
             guard let entry = snapshot.entries.first(where: { $0.id == entryID }) else { return nil }
             switch kind {
             case .oneTimeCode:
@@ -269,7 +265,7 @@ final class AutoFillModel {
                 let stored = try await Task.detached(priority: .userInitiated) {
                     try QuickUnlockStore.loadCredential(for: db.id, reason: reason)
                 }.value
-                await self.performUnlock(db: db, password: stored.password, yubiKeyResponse: stored.yubiKeyResponse)
+                await self.performUnlock(db: db, password: stored.password)
             } catch QuickUnlockError.cancelled {
                 self.isUnlocking = false
             } catch {
@@ -286,15 +282,13 @@ final class AutoFillModel {
         errorMessage = nil
         let typed = password
         Task {
-            // Typed passwords can't answer a YubiKey challenge in the extension (Core NFC is unavailable to
-            // app extensions; YubiKeys refuse challenge-response over USB-C), so reuse a remembered response.
             let password: String? = typed.isEmpty && db.keyFileBookmark != nil ? nil : typed
             let remember = canOfferRemember && rememberWithBiometrics
-            await performUnlock(db: db, password: password, yubiKeyResponse: nil, remember: remember)
+            await performUnlock(db: db, password: password, remember: remember)
         }
     }
 
-    private func performUnlock(db: RecentDatabase, password: String?, yubiKeyResponse: Data?,
+    private func performUnlock(db: RecentDatabase, password: String?,
                                remember: Bool = false, sessionKey: SessionKey? = nil) async {
         isUnlocking = true
         defer { isUnlocking = false }
@@ -302,7 +296,7 @@ final class AutoFillModel {
         if db.remote != nil { await AutoFillRemote.refreshIfNeeded(db) }
         do {
             let snapshot = try await Task.detached(priority: .userInitiated) { () throws -> DatabaseSnapshot in
-                try Self.openDatabase(db: db, password: password, yubiKeyResponse: yubiKeyResponse, sessionKey: sessionKey)
+                try Self.openDatabase(db: db, password: password, sessionKey: sessionKey)
             }.value
             self.password = ""
             if remember {
@@ -324,9 +318,7 @@ final class AutoFillModel {
             UnlockedSessionStore.delete(for: db.id)
             if hasQuickUnlock { quickUnlock() }
         } catch DatabaseError.invalidCredentials {
-            errorMessage = db.yubiKey != nil
-                ? "Invalid credentials or wrong YubiKey slot."
-                : "Invalid master key. Check the password and key file."
+            errorMessage = "Invalid master key. Check the password and key file."
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -342,9 +334,8 @@ final class AutoFillModel {
 
     /// Reads, checks and decrypts the database off the main thread. Only plain entry values leave
     /// this function; the Database object is released when it returns.
-    nonisolated private static func openDatabase(db: RecentDatabase, password: String?, yubiKeyResponse: Data?,
+    nonisolated private static func openDatabase(db: RecentDatabase, password: String?,
                                                  sessionKey: SessionKey? = nil) throws -> DatabaseSnapshot {
-        if sessionKey == nil && db.yubiKey != nil && yubiKeyResponse == nil { throw AutoFillError.yubiKeyRequired }
         let data = db.remote != nil ? try AutoFillRemote.readCache(db) : try AutoFillFiles.read(bookmark: db.bookmark)
         if let header = KDBXHeaderInfo.parse(data), let memory = header.argon2Memory, memory > maxKdfMemory {
             throw AutoFillError.kdfMemoryTooHigh(name: header.kdfName, memory: memory)
@@ -354,9 +345,8 @@ final class AutoFillModel {
             key = sessionKey.key
         } else {
             let keyFileData = try db.keyFileBookmark.map { try AutoFillFiles.read(bookmark: $0) }
-            guard password != nil || keyFileData != nil || yubiKeyResponse != nil else { throw AutoFillError.noKey }
-            let challengeResponse = db.yubiKey != nil ? yubiKeyResponse : nil
-            key = CompositeKey(password: password, keyFileData: keyFileData, challengeResponse: challengeResponse)
+            guard password != nil || keyFileData != nil else { throw AutoFillError.noKey }
+            key = CompositeKey(password: password, keyFileData: keyFileData)
         }
         let started = Date()
         let database = try Database.load(data: data, key: key, cachedTransform: sessionKey?.transform)

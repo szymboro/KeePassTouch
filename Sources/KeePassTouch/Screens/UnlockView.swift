@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import KeePassCore
 
-/// Master key entry (KeePassDX MainCredentialActivity).
+/// Master key entry: password and/or key file, or biometric quick unlock.
 struct UnlockView: View {
     @Environment(AppModel.self) private var model
     @Environment(AppSettings.self) private var settings
@@ -16,10 +16,6 @@ struct UnlockView: View {
     @State private var showKeyFileImporter = false
     @State private var pendingSession: DatabaseSession?
     @State private var pendingPassword: String?
-    @State private var pendingResponse: Data?
-    @State private var useYubiKey = false
-    @State private var yubiKeySlot = 2
-    @State private var rememberResponse = false
     @State private var offerBiometric = false
     @State private var didAutoPrompt = false
     @FocusState private var passwordFocused: Bool
@@ -65,8 +61,6 @@ struct UnlockView: View {
                 }
             }
 
-            YubiKeySection(enabled: $useYubiKey, slot: $yubiKeySlot, rememberResponse: $rememberResponse)
-
             Section {
                 Toggle(isOn: $readOnly) {
                     Label("Open read-only", systemImage: readOnly ? "lock.doc" : "pencil")
@@ -94,9 +88,6 @@ struct UnlockView: View {
                     }
                 }
                 .disabled(isLoading)
-                if isLoading && useYubiKey {
-                    YubiKeyPromptLabel()
-                }
                 if hasBiometricCredential {
                     Button(action: unlockWithBiometrics) {
                         HStack {
@@ -117,11 +108,6 @@ struct UnlockView: View {
         }
         .onAppear {
             readOnly = settings.readOnlyByDefault
-            if let config = record?.yubiKey {
-                useYubiKey = true
-                yubiKeySlot = config.slot
-                rememberResponse = config.rememberResponse
-            }
             if keyFileURL == nil, settings.rememberKeyFiles { keyFileURL = record?.resolvedKeyFileURL() }
             if model.consumeLaunchFavourite(recentID) {
                 // Opened automatically at launch (favourite): ask for the password, never auto-unlock.
@@ -141,8 +127,7 @@ struct UnlockView: View {
             Button("Enable") {
                 if let pendingPassword {
                     do {
-                        try BiometricStore.save(StoredCredential(password: pendingPassword, yubiKeyResponse: pendingResponse),
-                                                for: recentID)
+                        try BiometricStore.save(StoredCredential(password: pendingPassword), for: recentID)
                     } catch {
                         model.alertMessage = Format.message(for: error)
                     }
@@ -151,16 +136,14 @@ struct UnlockView: View {
             }
             Button("Not now", role: .cancel) { finish() }
         } message: {
-            Text(pendingResponse == nil
-                 ? "Unlock this database next time without typing the master password. The password is stored in the Keychain on this device and protected by biometrics."
-                 : "Unlock this database next time without typing the master password or using your YubiKey. The password and the YubiKey response are stored in the Keychain on this device and protected by biometrics.")
+            Text("Unlock this database next time without typing the master password. The password is stored in the Keychain on this device and protected by biometrics.")
         }
     }
 
     private func unlockWithPassword() {
         let keyFile = keyFileURL
         let pass: String? = (password.isEmpty && keyFile != nil) ? nil : password
-        unlock(password: pass, keyFileURL: keyFile, viaBiometrics: false, storedResponse: nil)
+        unlock(password: pass, keyFileURL: keyFile, viaBiometrics: false)
     }
 
     private func unlockWithBiometrics() {
@@ -173,8 +156,7 @@ struct UnlockView: View {
             switch result {
             case .success(let credential):
                 let keyFile = keyFileURL ?? record?.resolvedKeyFileURL()
-                unlock(password: credential.password, keyFileURL: keyFile, viaBiometrics: true,
-                       storedResponse: useYubiKey ? credential.yubiKeyResponseData : nil)
+                unlock(password: credential.password, keyFileURL: keyFile, viaBiometrics: true)
             case .failure(let error):
                 isLoading = false
                 if case BiometricError.cancelled = error { passwordFocused = true; return }
@@ -183,8 +165,8 @@ struct UnlockView: View {
         }
     }
 
-    /// Reads the file, gets the YubiKey response (stored or live), then decrypts off the main thread.
-    private func unlock(password: String?, keyFileURL: URL?, viaBiometrics: Bool, storedResponse: Data?) {
+    /// Reads the file, then decrypts off the main thread.
+    private func unlock(password: String?, keyFileURL: URL?, viaBiometrics: Bool) {
         guard let record, let dbURL = record.resolvedURL() else {
             errorMessage = "The database file can no longer be found. Open it again from Files."
             return
@@ -192,34 +174,21 @@ struct UnlockView: View {
         isLoading = true
         errorMessage = nil
         let readOnly = self.readOnly
-        let yubiKey: YubiKeySlotConfig? = useYubiKey
-            ? YubiKeySlotConfig(slot: yubiKeySlot, rememberResponse: rememberResponse) : nil
         Task {
             do {
                 let (fileData, keyData) = try await Task.detached(priority: .userInitiated) {
                     (try FileAccess.read(dbURL), try keyFileURL.map { try FileAccess.read($0) })
                 }.value
-                var response: Data?
-                if let yubiKey {
-                    if let storedResponse {
-                        response = storedResponse
-                    } else {
-                        let seed = try KDBXChallenge.seed(forFileData: fileData)
-                        response = try await YubiKeyService.shared.challengeResponse(forSeed: seed, slot: yubiKey.slot)
-                    }
-                }
-                let key = CompositeKey(password: password, keyFileData: keyData, challengeResponse: response)
+                let key = CompositeKey(password: password, keyFileData: keyData)
                 let database = try await Task.detached(priority: .userInitiated) {
                     try Database.load(data: fileData, key: key)
                 }.value
                 isLoading = false
                 unlocked(database: database, key: key, record: record, dbURL: dbURL, password: password,
-                         keyFileURL: keyFileURL, response: response, yubiKey: yubiKey,
-                         viaBiometrics: viaBiometrics, readOnly: readOnly)
+                         keyFileURL: keyFileURL, viaBiometrics: viaBiometrics, readOnly: readOnly)
             } catch {
                 isLoading = false
-                if case YubiKeyError.cancelled = error { return }
-                errorMessage = YubiKeyMessages.message(for: error, yubiKey: yubiKey != nil)
+                errorMessage = Format.message(for: error)
                 if viaBiometrics, case DatabaseError.invalidCredentials = error {
                     BiometricStore.delete(for: record.id)
                     errorMessage = "Saved credentials are out of date. Unlock with your master key."
@@ -229,27 +198,18 @@ struct UnlockView: View {
     }
 
     private func unlocked(database: Database, key: CompositeKey, record: RecentDatabase, dbURL: URL,
-                          password: String?, keyFileURL: URL?, response: Data?, yubiKey: YubiKeySlotConfig?,
-                          viaBiometrics: Bool, readOnly: Bool) {
+                          password: String?, keyFileURL: URL?, viaBiometrics: Bool, readOnly: Bool) {
         if settings.rememberKeyFiles {
             model.recents.setKeyFile(keyFileURL, for: record.id)
         }
-        model.recents.setYubiKey(yubiKey, for: record.id)
         let session = DatabaseSession(database: database, key: key, fileURL: dbURL,
                                       recentID: record.id, readOnly: readOnly)
         pendingSession = session
         self.password = ""
-        // The quick-unlock item holds the YubiKey response only while "Remember YubiKey response" is on.
-        let rememberedResponse = yubiKey?.rememberResponse == true ? response : nil
         if BiometricStore.hasCredential(for: record.id) {
-            if yubiKey != nil || record.yubiKey != nil {
-                try? BiometricStore.save(StoredCredential(password: password, yubiKeyResponse: rememberedResponse),
-                                         for: record.id)
-            }
             finish()
         } else if !viaBiometrics, settings.biometricUnlock, BiometricStore.biometryName != nil {
             pendingPassword = password
-            pendingResponse = rememberedResponse
             offerBiometric = true
         } else {
             finish()
@@ -258,7 +218,6 @@ struct UnlockView: View {
 
     private func finish() {
         pendingPassword = nil
-        pendingResponse = nil
         if let session = pendingSession {
             pendingSession = nil
             model.open(session: session)

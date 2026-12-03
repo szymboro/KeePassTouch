@@ -114,5 +114,6 @@ Resources/                  Info.plist, entitlements, app icons
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). Third-party components and their licences are listed in
+MIT. See [LICENSE](LICENSE). Bundled third-party code keeps its own licence: the Argon2 reference
+implementation (CC0 1.0 / Apache 2.0), swift-crypto and swift-asn1 (Apache 2.0). The full list is in
 the app under Settings › Credits & Licenses.

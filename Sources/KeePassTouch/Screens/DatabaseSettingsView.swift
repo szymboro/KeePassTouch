@@ -162,19 +162,9 @@ struct DatabaseSettingsView: View {
         if dbSettings.kdf.kind != .aesKdf { dbSettings.kdf.iterations = max(dbSettings.kdf.iterations, 1) }
         else { dbSettings.kdf.rounds = max(dbSettings.kdf.rounds, 1) }
 
-        var newSettings = dbSettings
+        let newSettings = dbSettings
         guard newMeta != original || newSettings != session.settings else { dismiss(); return }
         newMeta.settingsChanged = now
-        if session.key.hasChallengeResponse {
-            // YubiKey: the in-session response answers the current challenge seed (KDBX4: the KDF salt). Keep
-            // that seed for the new KDF settings so saving doesn't need the key again.
-            guard let kept = YubiKeySeed.preservingChallengeSeed(of: session.database, newSettings: newSettings,
-                                                                 meta: newMeta) else {
-                errorMessage = "These settings change the YubiKey challenge. Use \"Change master key\" with your YubiKey to apply them."
-                return
-            }
-            newSettings = kept
-        }
         do {
             try session.mutate { db in
                 db.meta = newMeta
@@ -204,12 +194,9 @@ struct ChangeMasterKeyView: View {
     @State private var showGenerator = false
     @State private var working = false
     @State private var errorMessage: String?
-    @State private var useYubiKey = false
-    @State private var yubiKeySlot = 2
-    @State private var loadedYubiKey = false
 
     private var valid: Bool {
-        (usePassword || useKeyFile || useYubiKey) && (!usePassword || password == confirmation)
+        (usePassword || useKeyFile) && (!usePassword || password == confirmation)
             && (!useKeyFile || keyFileURL != nil)
     }
 
@@ -240,20 +227,8 @@ struct ChangeMasterKeyView: View {
                         }
                     }
                 }
-                YubiKeySection(enabled: $useYubiKey, slot: $yubiKeySlot, title: "Protect with YubiKey")
-                if working && useYubiKey {
-                    Section { YubiKeyPromptLabel() }
-                }
                 if let errorMessage {
                     Section { Text(errorMessage).foregroundStyle(.red) }
-                }
-            }
-            .onAppear {
-                guard !loadedYubiKey else { return }
-                loadedYubiKey = true
-                if let config = model.recents.item(id: session.recentID)?.yubiKey {
-                    useYubiKey = true
-                    yubiKeySlot = config.slot
                 }
             }
             .navigationTitle("Change master key")
@@ -287,32 +262,19 @@ struct ChangeMasterKeyView: View {
         working = true
         let pass: String? = usePassword ? password : nil
         let keyURL = useKeyFile ? keyFileURL : nil
-        let yubiKeySlot: Int? = useYubiKey ? self.yubiKeySlot : nil
         errorMessage = nil
         Task {
             do {
                 let keyFileData = try await Task.detached {
                     try keyURL.map { try FileAccess.read($0) }
                 }.value
-                var response: Data?
-                if let yubiKeySlot {
-                    // Challenge the seed the next save will write (no save may rotate it in between).
-                    await session.flush()
-                    response = try await YubiKeyService.shared.challengeResponse(forSeed: session.database.challengeSeed,
-                                                                                 slot: yubiKeySlot)
-                }
                 working = false
-                let key = CompositeKey(password: pass, keyFileData: keyFileData, challengeResponse: response)
+                let key = CompositeKey(password: pass, keyFileData: keyFileData)
                 session.changeKey(key)
                 model.recents.setKeyFile(keyURL, for: session.recentID)
-                let previous = model.recents.item(id: session.recentID)?.yubiKey
-                model.recents.setYubiKey(yubiKeySlot.map {
-                    YubiKeySlotConfig(slot: $0, rememberResponse: previous?.rememberResponse ?? false)
-                }, for: session.recentID)
                 dismiss()
             } catch {
                 working = false
-                if case YubiKeyError.cancelled = error { return }
                 errorMessage = Format.message(for: error)
             }
         }

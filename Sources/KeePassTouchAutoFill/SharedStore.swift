@@ -48,13 +48,11 @@ struct RecentDatabase: Codable, Identifiable, Hashable, Sendable {
     var name: String
     /// `URL.bookmarkData()` (no options).
     var bookmark: Data
-    /// Last key file used with this database (KeePassDX "remember key file locations").
+    /// Last key file used with this database ("remember key file locations" setting).
     var keyFileBookmark: Data?
     /// Optional, app-only: display name of the key file.
     var keyFileName: String?
     var lastOpened: Date
-    /// Set when the database is protected by a YubiKey HMAC-SHA1 challenge-response slot.
-    var yubiKey: YubiKeySlotConfig?
     /// Set when the database lives on a Nextcloud/WebDAV server. Then `bookmark` is empty and the
     /// working copy is the local cache file at `SharedStore.remoteCacheURL(for: id)`.
     var remote: RemoteLocation?
@@ -85,15 +83,6 @@ struct RecentDatabase: Codable, Identifiable, Hashable, Sendable {
         var stale = false
         return try? URL(resolvingBookmarkData: keyFileBookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
     }
-}
-
-/// YubiKey challenge-response settings for one database (KeePassXC-compatible HMAC-SHA1).
-struct YubiKeySlotConfig: Codable, Hashable, Sendable {
-    /// OTP application slot, 1 or 2 (KeePassXC default: 2).
-    var slot: Int = 2
-    /// Opt-in: the key's response is stored in the Face ID-protected Keychain item so Face ID and
-    /// AutoFill can unlock without the key.
-    var rememberResponse: Bool = false
 }
 
 /// Where a remote database lives. Credentials are in the Keychain, keyed by `connectionID`.

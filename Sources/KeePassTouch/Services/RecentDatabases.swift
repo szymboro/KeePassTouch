@@ -84,13 +84,6 @@ final class RecentDatabaseStore {
         persist()
     }
 
-    /// YubiKey challenge-response settings for a database (nil = not YubiKey-protected).
-    func setYubiKey(_ config: YubiKeySlotConfig?, for id: UUID) {
-        guard let index = items.firstIndex(where: { $0.id == id }), items[index].yubiKey != config else { return }
-        items[index].yubiKey = config
-        persist()
-    }
-
     func touch(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items[index].lastOpened = Date()

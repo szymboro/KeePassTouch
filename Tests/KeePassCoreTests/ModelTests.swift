@@ -101,6 +101,23 @@ import Testing
         #expect(e5.fields["otp"]?.isProtected == true)
     }
 
+    @Test func otherFormats() throws {
+        // KeeOtp HOTP with hash mode, counter defaults when absent.
+        let k = try #require(OTPConfig(fields: ["otp": "key=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&type=hotp&otpHashMode=Sha256"]))
+        #expect(k.kind == .hotp && k.algorithm == .sha256 && k.counter == OTPConfig.defaultCounter)
+        // Issuer taken from the label when the parameter is missing; issuer-only config round-trips.
+        let l = try #require(OTPConfig(uri: "otpauth://totp/Example%3Aalice?secret=JBSWY3DPEHPK3PXP"))
+        #expect(l.issuer == "Example" && l.account == "alice")
+        let i = OTPConfig(secret: OTPTests.sha1Secret, issuer: "Only Issuer")
+        #expect(OTPConfig(uri: i.uri) == i)
+        // Unknown algorithm falls back to SHA-1; HOTP via KeePass hex secret.
+        #expect(OTPConfig(uri: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5")?.algorithm == .sha1)
+        #expect(OTPConfig(fields: ["TimeOtp-Secret-Base32": "JBSWY3DPEHPK3PXP", "TimeOtp-Algorithm": "HMAC-MD5"])?.algorithm == .sha1)
+        let h = try #require(OTPConfig(fields: ["HmacOtp-Secret-Hex": "3132333435363738393031323334353637383930",
+                                                "HmacOtp-Counter": "9"]))
+        #expect(h.code(at: Date()) == "520489")
+    }
+
     @Test func remaining() {
         let c = OTPConfig(secret: OTPTests.sha1Secret)
         #expect(c.remainingSeconds(at: Date(timeIntervalSince1970: 59)) == 1)

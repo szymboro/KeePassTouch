@@ -1,7 +1,7 @@
 import SwiftUI
 import KeePassCore
 
-/// Entropy-based strength bar (thresholds as in KeePassDX's PasswordEntropy).
+/// Entropy-based strength bar: under 40 bits very weak, 60 weak, 80 reasonable, 112 strong.
 struct StrengthMeter: View {
     let password: String
 

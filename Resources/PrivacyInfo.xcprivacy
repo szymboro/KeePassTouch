@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Privacy manifest, bundled in both the app and the AutoFill extension (xtool.yml `resources`).
+  KeePassTouch collects no data and does no tracking: databases stay in the user's own storage.
+  Required-reason APIs: UserDefaults only (app settings, and the App Group suite shared by the app
+  and the AutoFill extension). Update this file when adding file-timestamp, disk-space or
+  system-boot-time APIs, or any SDK.
+-->
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<!-- Data only accessible to the app itself (settings, AutoFill identity cache). -->
+				<string>CA92.1</string>
+				<!-- Data shared between the app and its AutoFill extension through the App Group. -->
+				<string>1C8F.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

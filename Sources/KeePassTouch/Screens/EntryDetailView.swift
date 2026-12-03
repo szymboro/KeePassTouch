@@ -239,11 +239,7 @@ struct EntryContent: View {
     }
 
     /// KeePassXC TOTP storage fields are represented by the OTP row.
-    static let hiddenFieldKeys: Set<String> = ["otp", "TimeOtp-Secret", "TimeOtp-Secret-Hex", "TimeOtp-Secret-Base32",
-                                               "TimeOtp-Secret-Base64", "TimeOtp-Length", "TimeOtp-Period",
-                                               "TimeOtp-Algorithm", "HmacOtp-Secret", "HmacOtp-Secret-Hex",
-                                               "HmacOtp-Secret-Base32", "HmacOtp-Secret-Base64", "HmacOtp-Counter",
-                                               "TOTP Seed", "TOTP Settings"]
+    static let hiddenFieldKeys = Set(OTPConfig.storageFieldKeys)
     /// Fields shown by dedicated rows instead of "Custom fields", and kept intact by the editor:
     /// the OTP fields and the passkey (KPEX_PASSKEY_*). Removing OTP only clears `hiddenFieldKeys`.
     static let structuredFieldKeys: Set<String> = hiddenFieldKeys.union(Passkey.fieldKeys)

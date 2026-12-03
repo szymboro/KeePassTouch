@@ -17,13 +17,6 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>NFCReaderUsageDescription</key>
-	<string>NFC is used to read your YubiKey's challenge-response to unlock databases protected with a YubiKey.</string>
-	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
-	<array>
-		<string>A000000527200101</string>
-		<string>A0000005272001</string>
-	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

@@ -16,8 +16,6 @@ struct CreateDatabaseView: View {
     @State private var generateKeyFile = true
     @State private var showKeyFileImporter = false
     @State private var showGenerator = false
-    @State private var useYubiKey = false
-    @State private var yubiKeySlot = 2
 
     @State private var working = false
     @State private var errorMessage: String?
@@ -38,7 +36,7 @@ struct CreateDatabaseView: View {
     private var passwordsMatch: Bool { password == confirmation }
     private var canCreate: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty && passwordsMatch
-            && (!password.isEmpty || useKeyFile || useYubiKey) && !working
+            && (!password.isEmpty || useKeyFile) && !working
     }
 
     var body: some View {
@@ -87,10 +85,6 @@ struct CreateDatabaseView: View {
                     if useKeyFile && generateKeyFile {
                         Text("A new XML key file (version 2.0) is created. You'll choose where to save it first, then the database. Keep a backup of it.")
                     }
-                }
-                YubiKeySection(enabled: $useYubiKey, slot: $yubiKeySlot, title: "Protect with YubiKey")
-                if working && useYubiKey {
-                    Section { YubiKeyPromptLabel() }
                 }
                 if let errorMessage {
                     Section { Text(errorMessage).foregroundStyle(.red) }
@@ -174,23 +168,14 @@ struct CreateDatabaseView: View {
         working = true
         let dbName = name.trimmingCharacters(in: .whitespaces)
         let pass: String? = password.isEmpty ? nil : password
-        let yubiKeySlot: Int? = useYubiKey ? self.yubiKeySlot : nil
         Task {
             do {
                 let keyFileData = try await Task.detached(priority: .userInitiated) {
                     try keyData ?? keyFileURL.map { try FileAccess.read($0) }
                 }.value
-                let staticKey = CompositeKey(password: pass, keyFileData: keyFileData)
-                let database = Database.create(name: dbName, key: staticKey)
-                var key = staticKey
-                if let yubiKeySlot {
-                    // The first save needs the response to the new database's challenge seed.
-                    let response = try await YubiKeyService.shared.challengeResponse(forSeed: database.challengeSeed,
-                                                                                     slot: yubiKeySlot)
-                    key = CompositeKey(password: pass, keyFileData: keyFileData, challengeResponse: response)
-                }
-                let saveKey = key
-                let data = try await Task.detached(priority: .userInitiated) { try database.save(key: saveKey) }.value
+                let key = CompositeKey(password: pass, keyFileData: keyFileData)
+                let database = Database.create(name: dbName, key: key)
+                let data = try await Task.detached(priority: .userInitiated) { try database.save(key: key) }.value
                 builtDatabase = database
                 builtKey = key
                 if let serverTarget {
@@ -207,7 +192,6 @@ struct CreateDatabaseView: View {
                 showExporter = true
             } catch {
                 working = false
-                if case YubiKeyError.cancelled = error { return }
                 errorMessage = Format.message(for: error)
             }
         }
@@ -219,7 +203,6 @@ struct CreateDatabaseView: View {
         do {
             let record = try existingRecord ?? model.recents.add(url: url)
             if let keyFileURL { model.recents.setKeyFile(keyFileURL, for: record.id) }
-            model.recents.setYubiKey(useYubiKey ? YubiKeySlotConfig(slot: yubiKeySlot) : nil, for: record.id)
             let session = DatabaseSession(database: database, key: key, fileURL: url,
                                           recentID: record.id, readOnly: false)
             dismiss()

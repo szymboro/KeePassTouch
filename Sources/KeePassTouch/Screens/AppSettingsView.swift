@@ -115,7 +115,7 @@ struct AppSettingsView: View {
                     NavigationLink { CreditsView() } label: {
                         Label("Credits & Licenses", systemImage: "doc.text")
                     }
-                    Text("Free and open source, licensed under the GNU GPL v3.")
+                    Text("Free and open source, licensed under the MIT License.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

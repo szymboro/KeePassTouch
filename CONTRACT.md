@@ -322,6 +322,11 @@ extension Database {
 Interop check: `keepassxc-cli merge` exists — compare results on the same scenarios.
 
 ## YubiKey hardware — yubikey agent
+- **Removed 2026-12-03.** The YubiKey UI, the NFC/USB transports (`Sources/KeePassTouch/YubiKey/`), the OTP-applet code
+  (`KeePassCore/Hardware/YubiKeyOTP.swift` + tests), `RecentDatabase.yubiKey`, the stored `yubiKeyResponse`, the NFC
+  entitlement and the Info.plist NFC keys are gone. KeePassCore still supports a challenge-response component
+  (`CompositeKey.challengeResponse`, `KDBXChallenge`, the stable-seed save rule), but nothing in the app supplies one.
+  The notes below describe the removed implementation.
 - Foundation-only OTP-applet protocol in `Sources/KeePassCore/Hardware/YubiKeyOTP.swift` (APDU build/parse:
   SELECT AID A0 00 00 05 27 20 01, HMAC challenge INS 0x01 P1 0x30 (slot 1) / 0x38 (slot 2), status words),
   tested on Linux in `Tests/KeePassCoreTests/YubiKey*Tests.swift`.
@@ -406,8 +411,8 @@ All Phase 2 core signatures are implemented as written (`CompositeKey.init(passw
   right above the entries, whatever the sort key/direction). Groups not first (mixed list): the bin goes to the end.
   The "Recycle bin at the bottom" sort-menu toggle and `AppSettings.recycleBinBottom` are gone; the old
   `recycleBinBottom` UserDefaults key is deleted on launch.
-- **Credits** (`Screens/CreditsView.swift`): About › "Credits & Licenses" lists KeePassTouch's licence (GPL-3.0-or-later)
-  and third-party components (`CreditItem.all`: the upstream Android project, Argon2 reference (CC0/Apache 2.0), swift-crypto, swift-asn1,
+- **Credits** (`Screens/CreditsView.swift`): About › "Credits & Licenses" lists KeePassTouch's licence (MIT)
+  and third-party components (`CreditItem.all`: Argon2 reference (CC0/Apache 2.0), swift-crypto, swift-asn1,
   zlib, Twofish (own implementation of the public-domain algorithm), KeePassXC as a reference) with a detail screen
   (summary + licence/project links). Add new dependencies there.
 - **KDBX generator**: `DatabaseMeta.init()` now writes `Generator = "KeePassTouch"` (test `TreeTests.generatorIsKeePassTouch`).

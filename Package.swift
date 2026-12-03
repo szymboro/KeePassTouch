@@ -17,7 +17,8 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],
     targets: [
-        // Reference (portable, non-SSE) Argon2 implementation vendored from KeePassDX/crypto.
+        // Argon2 reference implementation (portable, non-SSE), P-H-C/phc-winner-argon2 release 20161029,
+        // CC0 1.0 / Apache 2.0.
         .target(
             name: "CArgon2",
             cSettings: [

@@ -1,16 +1,16 @@
 import Foundation
 
-/// Outcome of `Database.merge(from:)`. Counts are computed by diffing the tree before and after the merge.
+/// Summary of what `Database.merge(from:)` changed in the receiving database.
 public struct MergeReport: Sendable, Equatable {
-    /// Entries + groups that exist only after the merge.
+    /// Nodes (entries and groups) that exist after the merge but did not before.
     public var added: Int
-    /// Entries + groups present before and after whose content (incl. entry history) changed.
+    /// Nodes present before and after whose own data changed (location excluded).
     public var updated: Int
-    /// Entries + groups removed (DeletedObjects from the other database).
+    /// Nodes that existed before the merge and were removed by deletion records.
     public var deleted: Int
-    /// Entries + groups whose parent group changed.
+    /// Nodes present before and after that ended up in a different parent group.
     public var moved: Int
-    /// Meta (name, recycle bin, custom icons, custom data, ...) or the DeletedObjects list changed.
+    /// Database metadata (name, settings, custom icons, ...) changed.
     public var metadataChanged: Bool
 
     public init(added: Int = 0, updated: Int = 0, deleted: Int = 0, moved: Int = 0, metadataChanged: Bool = false) {
@@ -21,437 +21,422 @@ public struct MergeReport: Sendable, Equatable {
         self.metadataChanged = metadataChanged
     }
 
-    /// True if the merged database differs from the database before the merge (i.e. it should be saved).
-    public var hasChanges: Bool { added + updated + deleted + moved > 0 || metadataChanged }
+    public var hasChanges: Bool {
+        added > 0 || updated > 0 || deleted > 0 || moved > 0 || metadataChanged
+    }
 }
 
+// MARK: - Merge
+
 extension Database {
-    /// Merges `other` into `self` (KeePass "synchronize" semantics; port of KeePassDX
-    /// `DatabaseKDBXMerger.merge(DatabaseKDBX)` with the fixes/semantics of KeePassXC `core/Merger.cpp`):
+    /// Synchronizes this database with `other` (which is left untouched), in the spirit of KeePass 2
+    /// "Synchronize": newer edits win, the losing versions are kept in entry history, moves follow the
+    /// newer location change, new nodes are imported, and deletion records remove nodes that were not
+    /// touched after their deletion. Encryption settings (cipher, KDF, compression) stay ours.
     ///
-    /// - Entries: the version with the newer LastModificationTime (second precision) becomes current; the other
-    ///   version and both histories are merged into its history, de-duplicated by modification time, then trimmed to
-    ///   `historyMaxItems` / `historyMaxSize` like a normal edit. Equal times with different content (a real
-    ///   conflict) keep ours as current and the other version in history.
-    /// - Groups: properties from the newer LastModificationTime.
-    /// - Moves: the side with the newer LocationChanged decides the parent group (cyclic moves are skipped).
-    /// - New nodes from `other` are added under their parent (created groups come along).
-    /// - DeletedObjects (union, earliest deletion time per UUID) remove nodes not modified/moved after the deletion;
-    ///   a deleted group is only removed when nothing else remains in it.
-    /// - Meta: name/description/default user/recycle bin/templates/key-change policy/history settings by their
-    ///   `*Changed` timestamps; custom icons are added, replaced when newer (4.1 last-modified), removed by a
-    ///   DeletedObject only when unused; meta custom data keys missing here are added. Cipher/KDF/compression are
-    ///   NOT taken from `other` (they would change the challenge seed and the save cost).
-    /// - Attachments travel with their entries/history items.
-    ///
-    /// `other` is not modified. Never throws today; `throws` is reserved for future validation.
+    /// The report is computed by comparing a snapshot of the tree taken before the merge with the result,
+    /// so the counts are net effects (a node imported and then removed by a deletion record counts as nothing).
     @discardableResult
     public func merge(from other: Database) throws -> MergeReport {
-        let before = MergeTree(root)
-        var dst = before
-        let src = MergeTree(other.root)
+        let snapshotBefore = NodeSnapshot(root)
         let metaBefore = meta
-        let deletedBefore = deletedObjects
 
-        mergeMeta(from: other.meta)
+        mergeMetadata(from: other.meta)
+        var tombstones = combinedDeletionRecords(with: other.deletedObjects)
 
-        // Root group: an unknown root is mapped onto ours (KeePassDX), properties by modification time.
-        func map(_ id: UUID) -> UUID { id == src.rootID ? dst.rootID : id }
-        if let sr = src.groups[src.rootID], var dr = dst.groups[dst.rootID], sec(sr.times.lastModification) > sec(dr.times.lastModification) {
-            Database.copyGroupProperties(from: sr, to: &dr)
-            dst.groups[dst.rootID] = dr
-        }
+        importGroups(from: other.root)
+        importEntries(from: other.root)
 
-        // Groups (pre-order, so parents exist before children).
-        for gid in src.groupsPreOrder() where gid != src.rootID {
-            guard let sg = src.groups[gid], let sp = src.parent[gid] else { continue }
-            let p = map(sp)
-            guard dst.groups[p] != nil, dst.entries[gid] == nil else { continue }
-            if var dg = dst.groups[gid] {
-                if sec(sg.times.locationChanged) > sec(dg.times.locationChanged), dst.parent[gid] != p, gid != dst.rootID,
-                   !dst.isGroup(p, inside: gid) {
-                    dst.move(gid, to: p)
-                    dg.times.locationChanged = sg.times.locationChanged
-                    dg.previousParentGroup = sg.previousParentGroup
-                }
-                if sec(sg.times.lastModification) > sec(dg.times.lastModification) {
-                    Database.copyGroupProperties(from: sg, to: &dg)
-                }
-                dst.groups[gid] = dg
-            } else {
-                dst.addGroup(sg, to: p)
-            }
-        }
+        applyDeletions(tombstones)
+        removeUnusedCustomIcons(tombstones)
 
-        // Entries.
-        let deletionTimes = Database.mergedDeletions(deletedObjects, other.deletedObjects)
-        for eid in src.entryOrder {
-            guard let se = src.entries[eid], let sp = src.parent[eid] else { continue }
-            let p = map(sp)
-            guard dst.groups[p] != nil, dst.groups[eid] == nil else { continue }
-            guard var de = dst.entries[eid] else {
-                // Not here: add, unless we deleted it after its last change (saves an add+delete round trip).
-                if let t = deletionTimes[eid], !Database.survives(se.times, deletion: t) { continue }
-                var e = se
-                trimHistory(&e)
-                dst.addEntry(e, to: p)
-                continue
-            }
-            // Location.
-            var location = (changed: de.times.locationChanged, previous: de.previousParentGroup)
-            if sec(se.times.locationChanged) > sec(de.times.locationChanged), dst.parent[eid] != p {
-                dst.move(eid, to: p)
-                location = (se.times.locationChanged, se.previousParentGroup)
-            }
-            // Content + history.
-            de = mergeEntryVersions(local: de, remote: se)
-            de.times.locationChanged = location.changed
-            de.previousParentGroup = location.previous
-            dst.entries[eid] = de
+        // A deletion record for something that still exists (it was changed after the deletion, or a
+        // deleted group still holds survivors, or an icon is still in use) is obsolete.
+        let present = NodeSnapshot(root)
+        for id in Array(tombstones.keys) where present.nodes[id] != nil || meta.customIcons[id] != nil {
+            tombstones[id] = nil
         }
+        deletedObjects = rebuiltDeletionList(tombstones)
 
-        // Deletions (after adds: KeePassXC Merger::merge order — mergeGroup, mergeDeletions, mergeMetadata).
-        var keptDeletions: [DeletedObject] = []
-        var handled = Set<UUID>()
-        for (uuid, t) in deletionTimes where dst.entries[uuid] != nil {
-            handled.insert(uuid)
-            if Database.survives(dst.entries[uuid]!.times, deletion: t) { continue }
-            dst.removeEntry(uuid)
-            keptDeletions.append(DeletedObject(uuid: uuid, deletionTime: t))
-        }
-        for gid in dst.groupsPreOrder().reversed() {      // children before parents
-            guard let t = deletionTimes[gid] else { continue }
-            handled.insert(gid)
-            guard gid != dst.rootID, let g = dst.groups[gid] else { continue }
-            if Database.survives(g.times, deletion: t) { continue }
-            if !(dst.childGroups[gid] ?? []).isEmpty || !(dst.childEntries[gid] ?? []).isEmpty { continue }
-            dst.removeGroup(gid)
-            keptDeletions.append(DeletedObject(uuid: gid, deletionTime: t))
-        }
-        // Records for nodes that exist on neither side stay (icons are handled below).
-        for (uuid, t) in deletionTimes where !handled.contains(uuid) {
-            if meta.customIcons[uuid] != nil {
-                let iconTime = meta.customIconInfo[uuid]?.lastModification
-                let used = dst.usesIcon(uuid)
-                if !used && (iconTime == nil || sec(iconTime!) < sec(t)) {
-                    meta.customIcons[uuid] = nil
-                    meta.customIconInfo[uuid] = nil
-                    keptDeletions.append(DeletedObject(uuid: uuid, deletionTime: t))
-                }
-                continue
-            }
-            keptDeletions.append(DeletedObject(uuid: uuid, deletionTime: t))
-        }
-        // Keep the original order of our own records, then new ones by time.
-        let ownOrder = Dictionary(deletedBefore.enumerated().map { ($1.uuid, $0) }, uniquingKeysWith: { a, _ in a })
-        deletedObjects = keptDeletions.sorted {
-            switch (ownOrder[$0.uuid], ownOrder[$1.uuid]) {
-            case let (a?, b?): return a < b
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return ($0.deletionTime, $0.uuid.uuidString) < ($1.deletionTime, $1.uuid.uuidString)
-            }
-        }
-
-        // A recycle bin UUID pointing to a group that no longer exists is cleared.
-        if let bin = meta.recycleBinUUID, dst.groups[bin] == nil, before.groups[bin] != nil {
-            meta.recycleBinUUID = nil
-        }
-
-        root = dst.build()
-        var report = MergeTree.diff(before: before, after: dst)
-        report.metadataChanged = meta != metaBefore || deletedObjects != deletedBefore
+        var report = present.difference(from: snapshotBefore)
+        report.metadataChanged = meta != metaBefore
         return report
     }
+}
 
-    // MARK: - Entries
+// MARK: - Time comparison
 
-    /// Merges two versions of the same entry (KeePassXC `resolveEntryConflict_MergeHistories` + `mergeHistory`).
-    private func mergeEntryVersions(local: Entry, remote: Entry) -> Entry {
-        let lt = sec(local.times.lastModification), rt = sec(remote.times.lastModification)
-        var winner: Entry, loser: Entry
-        if rt > lt { winner = remote; loser = local } else { winner = local; loser = remote }
-        let sameVersion = lt == rt && Database.sameContent(local, remote)
+/// KDBX stores times with whole-second precision; compare at that precision so a file round trip never
+/// turns equal times into "newer".
+private func seconds(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970.rounded(.down)) }
+private func isNewer(_ a: Date, than b: Date) -> Bool { seconds(a) > seconds(b) }
 
-        // History: winner's items first (they take precedence on equal times), then the loser's, then the loser itself.
-        var items: [Entry] = []
-        func add(_ h: Entry) {
-            var h = h
-            h.history = []
-            let t = sec(h.times.lastModification)
-            if items.contains(where: { sec($0.times.lastModification) == t && Database.sameContent($0, h) }) { return }
-            // Same time, different content: keep both (KeePassXC drops one and warns; we never lose data).
-            items.append(h)
+// MARK: - Metadata
+
+private extension Database {
+    func mergeMetadata(from theirs: DatabaseMeta) {
+        var meta = self.meta
+        defer { self.meta = meta }
+        func adopt<T>(_ mine: inout T, _ mineStamp: inout Date, _ value: T, _ stamp: Date) {
+            if isNewer(stamp, than: mineStamp) {
+                mine = value
+                mineStamp = stamp
+            }
         }
-        for h in winner.history { add(h) }
-        for h in loser.history { add(h) }
-        if !sameVersion { add(loser) }
-        // A history item identical to the current version adds nothing.
-        items.removeAll { sec($0.times.lastModification) == sec(winner.times.lastModification) && Database.sameContent($0, winner) }
-        // Stable sort by modification time (oldest first, the KeePass history order).
-        items = items.enumerated().sorted {
-            let a = $0.element.times.lastModification, b = $1.element.times.lastModification
-            return sec(a) != sec(b) ? sec(a) < sec(b) : $0.offset < $1.offset
-        }.map(\.element)
+        adopt(&meta.databaseName, &meta.databaseNameChanged, theirs.databaseName, theirs.databaseNameChanged)
+        adopt(&meta.databaseDescription, &meta.databaseDescriptionChanged,
+              theirs.databaseDescription, theirs.databaseDescriptionChanged)
+        adopt(&meta.defaultUserName, &meta.defaultUserNameChanged, theirs.defaultUserName, theirs.defaultUserNameChanged)
+        adopt(&meta.entryTemplatesGroup, &meta.entryTemplatesGroupChanged,
+              theirs.entryTemplatesGroup, theirs.entryTemplatesGroupChanged)
 
-        var result = winner
-        if sameVersion {
-            // Same version on both sides: keep the most recent access info.
-            if remote.times.lastAccess > result.times.lastAccess { result.times.lastAccess = remote.times.lastAccess }
-            result.times.usageCount = max(local.times.usageCount, remote.times.usageCount)
+        if isNewer(theirs.recycleBinChanged, than: meta.recycleBinChanged) {
+            meta.recycleBinEnabled = theirs.recycleBinEnabled
+            meta.recycleBinUUID = theirs.recycleBinUUID
+            meta.recycleBinChanged = theirs.recycleBinChanged
         }
-        result.history = items
-        trimHistory(&result)
-        // Don't churn the history order if nothing was added.
-        if result.history.count == local.history.count,
-           zip(result.history, local.history).allSatisfy({ Database.sameContent($0, $1) && sec($0.times.lastModification) == sec($1.times.lastModification) }),
-           rt <= lt {
-            result.history = local.history
+
+        // History / maintenance settings share the SettingsChanged stamp.
+        if let theirStamp = theirs.settingsChanged,
+           meta.settingsChanged.map({ isNewer(theirStamp, than: $0) }) ?? true {
+            meta.historyMaxItems = theirs.historyMaxItems
+            meta.historyMaxSize = theirs.historyMaxSize
+            meta.maintenanceHistoryDays = theirs.maintenanceHistoryDays
+            meta.color = theirs.color
+            meta.settingsChanged = theirStamp
+        }
+
+        // The master-key change policy follows the side whose key changed last. The timestamp itself
+        // stays ours: the merged database keeps our key.
+        if isNewer(theirs.masterKeyChanged, than: meta.masterKeyChanged) {
+            meta.masterKeyChangeRec = theirs.masterKeyChangeRec
+            meta.masterKeyChangeForce = theirs.masterKeyChangeForce
+            meta.masterKeyChangeForceOnce = theirs.masterKeyChangeForceOnce
+        }
+
+        for (key, value) in theirs.customData where meta.customData[key] == nil {
+            meta.customData[key] = value
+        }
+
+        for (iconID, data) in theirs.customIcons {
+            let theirInfo = theirs.customIconInfo[iconID]
+            guard meta.customIcons[iconID] != nil else {
+                meta.customIcons[iconID] = data
+                if let theirInfo { meta.customIconInfo[iconID] = theirInfo }
+                continue
+            }
+            guard let theirStamp = theirInfo?.lastModification else { continue }
+            let mineStamp = meta.customIconInfo[iconID]?.lastModification
+            if mineStamp.map({ isNewer(theirStamp, than: $0) }) ?? true {
+                meta.customIcons[iconID] = data
+                meta.customIconInfo[iconID] = theirInfo
+            }
+        }
+    }
+
+    func removeUnusedCustomIcons(_ tombstones: [UUID: Date]) {
+        let candidates = tombstones.filter { meta.customIcons[$0.key] != nil }
+        guard !candidates.isEmpty else { return }
+        var used = Set<UUID>()
+        func collect(_ e: Entry) {
+            if let id = e.customIconID { used.insert(id) }
+            e.history.forEach(collect)
+        }
+        func collect(_ g: Group) {
+            if let id = g.customIconID { used.insert(id) }
+            g.entries.forEach(collect)
+            g.groups.forEach(collect)
+        }
+        collect(root)
+        for (iconID, deletedAt) in candidates where !used.contains(iconID) {
+            if let changed = meta.customIconInfo[iconID]?.lastModification, isNewer(changed, than: deletedAt) {
+                continue   // replaced after the deletion
+            }
+            meta.customIcons[iconID] = nil
+            meta.customIconInfo[iconID] = nil
+        }
+    }
+}
+
+// MARK: - Deletion records
+
+private extension Database {
+    /// Union of both sides' records; the earliest deletion time wins for a UUID present in both.
+    func combinedDeletionRecords(with theirs: [DeletedObject]) -> [UUID: Date] {
+        var result: [UUID: Date] = [:]
+        for record in deletedObjects + theirs {
+            if let existing = result[record.uuid], existing <= record.deletionTime { continue }
+            result[record.uuid] = record.deletionTime
         }
         return result
     }
 
-    /// Content equality ignoring history, access/usage/location info.
-    static func sameContent(_ a: Entry, _ b: Entry) -> Bool {
-        var a2 = a, b2 = b
-        a2.history = []; b2.history = []
-        a2.times.lastAccess = b2.times.lastAccess
-        a2.times.usageCount = b2.times.usageCount
-        a2.times.locationChanged = b2.times.locationChanged
-        a2.previousParentGroup = b2.previousParentGroup
-        a2.times.lastModification = b2.times.lastModification
-        return a2 == b2
+    /// Keeps the order of our existing records, then appends the newly learned ones in their time order.
+    func rebuiltDeletionList(_ tombstones: [UUID: Date]) -> [DeletedObject] {
+        var list: [DeletedObject] = []
+        var emitted = Set<UUID>()
+        for record in deletedObjects {
+            guard let time = tombstones[record.uuid], !emitted.contains(record.uuid) else { continue }
+            list.append(DeletedObject(uuid: record.uuid, deletionTime: time))
+            emitted.insert(record.uuid)
+        }
+        let fresh = tombstones.filter { !emitted.contains($0.key) }
+            .sorted { ($0.value, $0.key.uuidString) < ($1.value, $1.key.uuidString) }
+        list += fresh.map { DeletedObject(uuid: $0.key, deletionTime: $0.value) }
+        return list
     }
 
-    /// A node survives a deletion record if it was modified or moved after the deletion.
-    fileprivate static func survives(_ times: Times, deletion t: Date) -> Bool {
-        sec(times.lastModification) > sec(t) || sec(times.locationChanged) > sec(t)
-    }
-
-    /// Union of DeletedObjects, earliest deletion time per UUID (KeePassXC Merger::mergeDeletions).
-    fileprivate static func mergedDeletions(_ a: [DeletedObject], _ b: [DeletedObject]) -> [UUID: Date] {
-        var out: [UUID: Date] = [:]
-        for d in a + b {
-            if let t = out[d.uuid], t <= d.deletionTime { continue }
-            out[d.uuid] = d.deletionTime
+    /// Removes every node that has a deletion record and was neither modified nor moved after it.
+    /// Groups are handled bottom-up and only removed once they are empty.
+    func applyDeletions(_ tombstones: [UUID: Date]) {
+        guard !tombstones.isEmpty else { return }
+        func untouchedSince(_ times: Times, _ id: UUID) -> Bool {
+            guard let deletedAt = tombstones[id] else { return false }
+            return !isNewer(times.lastModification, than: deletedAt) && !isNewer(times.locationChanged, than: deletedAt)
         }
-        return out
-    }
-
-    fileprivate static func copyGroupProperties(from s: Group, to d: inout Group) {
-        d.name = s.name
-        d.notes = s.notes
-        d.iconID = s.iconID
-        d.customIconID = s.customIconID
-        let location = d.times.locationChanged
-        d.times = s.times
-        d.times.locationChanged = location
-        d.isExpanded = s.isExpanded
-        d.enableSearching = s.enableSearching
-        d.enableAutoType = s.enableAutoType
-        d.tags = s.tags
-        d.customData = s.customData
-        d.defaultAutoTypeSequence = s.defaultAutoTypeSequence
-        d.lastTopVisibleEntry = s.lastTopVisibleEntry
-        d.unknownElements = s.unknownElements
-    }
-
-    // MARK: - Meta
-
-    private func mergeMeta(from o: DatabaseMeta) {
-        if sec(o.databaseNameChanged) > sec(meta.databaseNameChanged) {
-            meta.databaseName = o.databaseName
-            meta.databaseNameChanged = o.databaseNameChanged
+        func prune(_ g: inout Group) {
+            g.entries.removeAll { untouchedSince($0.times, $0.id) }
+            for i in g.groups.indices { prune(&g.groups[i]) }
+            g.groups.removeAll { $0.groups.isEmpty && $0.entries.isEmpty && untouchedSince($0.times, $0.id) }
         }
-        if sec(o.databaseDescriptionChanged) > sec(meta.databaseDescriptionChanged) {
-            meta.databaseDescription = o.databaseDescription
-            meta.databaseDescriptionChanged = o.databaseDescriptionChanged
-        }
-        if sec(o.defaultUserNameChanged) > sec(meta.defaultUserNameChanged) {
-            meta.defaultUserName = o.defaultUserName
-            meta.defaultUserNameChanged = o.defaultUserNameChanged
-        }
-        if sec(o.masterKeyChanged) > sec(meta.masterKeyChanged) {
-            // Policy only — the actual key is ours.
-            meta.masterKeyChangeRec = o.masterKeyChangeRec
-            meta.masterKeyChangeForce = o.masterKeyChangeForce
-            meta.masterKeyChangeForceOnce = o.masterKeyChangeForceOnce
-        }
-        if sec(o.recycleBinChanged) > sec(meta.recycleBinChanged) {
-            meta.recycleBinEnabled = o.recycleBinEnabled
-            meta.recycleBinUUID = o.recycleBinUUID
-            meta.recycleBinChanged = o.recycleBinChanged
-        }
-        if sec(o.entryTemplatesGroupChanged) > sec(meta.entryTemplatesGroupChanged) {
-            meta.entryTemplatesGroup = o.entryTemplatesGroup
-            meta.entryTemplatesGroupChanged = o.entryTemplatesGroupChanged
-        }
-        if let os = o.settingsChanged, meta.settingsChanged.map({ sec(os) > sec($0) }) ?? true {
-            meta.color = o.color
-            meta.historyMaxItems = o.historyMaxItems
-            meta.historyMaxSize = o.historyMaxSize
-            meta.maintenanceHistoryDays = o.maintenanceHistoryDays
-            meta.settingsChanged = os
-        }
-        // Custom icons: add missing; replace when the other one is newer (KDBX 4.1 LastModificationTime).
-        for (id, data) in o.customIcons {
-            guard let mine = meta.customIcons[id] else {
-                meta.customIcons[id] = data
-                if let info = o.customIconInfo[id] { meta.customIconInfo[id] = info }
-                continue
-            }
-            let myTime = meta.customIconInfo[id]?.lastModification, theirTime = o.customIconInfo[id]?.lastModification
-            if let theirTime, myTime.map({ sec(theirTime) > sec($0) }) ?? true {
-                if mine != data || meta.customIconInfo[id] != o.customIconInfo[id] {
-                    meta.customIcons[id] = data
-                    meta.customIconInfo[id] = o.customIconInfo[id]
-                }
-            }
-        }
-        // Meta custom data has no per-item timestamps in our model: add keys we don't have, ours win otherwise.
-        for (k, v) in o.customData where meta.customData[k] == nil {
-            meta.customData[k] = v
-        }
+        prune(&root)
     }
 }
 
-private func sec(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970.rounded(.down)) }
+// MARK: - Tree import
 
-// MARK: - Flat tree used by the merge
+private extension Database {
+    /// Walks `theirRoot` parents-first, merging known groups and creating unknown ones.
+    func importGroups(from theirRoot: Group) {
+        // Their root corresponds to ours whatever its UUID.
+        root = mergedGroupProperties(mine: root, theirs: theirRoot)
 
-/// The group tree flattened into lookup tables (children order preserved) for O(1) node access while merging.
-struct MergeTree {
-    var rootID: UUID
-    var groups: [UUID: Group] = [:]          // children stripped
-    var entries: [UUID: Entry] = [:]
-    var parent: [UUID: UUID] = [:]
-    var childGroups: [UUID: [UUID]] = [:]
-    var childEntries: [UUID: [UUID]] = [:]
-    /// Entry IDs in tree (pre-order) order.
-    var entryOrder: [UUID] = []
+        func visit(_ theirGroup: Group, theirParent: UUID) {
+            let target = resolveParent(theirParent, theirRootID: theirRoot.id)
+            if theirGroup.id == root.id {
+                // Our root appears below their root: nothing sensible to move; properties only.
+                root = mergedGroupProperties(mine: root, theirs: theirGroup)
+            } else if let mine = group(id: theirGroup.id) {
+                let merged = mergedGroupProperties(mine: mine, theirs: theirGroup)
+                root.modifyGroup(theirGroup.id) { $0 = merged }
+                relocateGroup(theirGroup, to: target)
+            } else if entry(id: theirGroup.id) == nil {
+                var shell = theirGroup
+                shell.groups = []
+                shell.entries = []
+                root.modifyGroup(target) { $0.groups.append(shell) }
+            }
+            for child in theirGroup.groups { visit(child, theirParent: theirGroup.id) }
+        }
+        for child in theirRoot.groups { visit(child, theirParent: theirRoot.id) }
+    }
+
+    func importEntries(from theirRoot: Group) {
+        func visit(_ theirGroup: Group) {
+            let target = resolveParent(theirGroup.id, theirRootID: theirRoot.id)
+            for theirEntry in theirGroup.entries {
+                if let mine = entry(id: theirEntry.id) {
+                    mergeExistingEntry(mine: mine, theirs: theirEntry, theirParent: target)
+                } else if group(id: theirEntry.id) == nil {
+                    root.modifyGroup(target) { $0.entries.append(theirEntry) }
+                }
+            }
+            theirGroup.groups.forEach(visit)
+        }
+        visit(theirRoot)
+    }
+
+    /// Maps a parent UUID from their tree to an existing group of ours (falling back to our root).
+    func resolveParent(_ theirParent: UUID, theirRootID: UUID) -> UUID {
+        if theirParent == theirRootID { return root.id }
+        return group(id: theirParent) != nil ? theirParent : root.id
+    }
+
+    /// Group properties come from the side modified last; children and location are not touched here.
+    func mergedGroupProperties(mine: Group, theirs: Group) -> Group {
+        guard isNewer(theirs.times.lastModification, than: mine.times.lastModification) else { return mine }
+        var merged = theirs
+        merged.groups = mine.groups
+        merged.entries = mine.entries
+        merged.id = mine.id
+        merged.times.locationChanged = mine.times.locationChanged
+        merged.previousParentGroup = mine.previousParentGroup
+        return merged
+    }
+
+    func relocateGroup(_ theirs: Group, to target: UUID) {
+        guard let mine = group(id: theirs.id),
+              isNewer(theirs.times.locationChanged, than: mine.times.locationChanged) else { return }
+        let currentParent = parentGroupID(of: theirs.id)
+        if currentParent != target {
+            // Skip moves into the group itself or one of its descendants (would detach a cycle).
+            guard mine.findGroup(target) == nil, var moving = root.detachGroup(theirs.id) else { return }
+            moving.times.locationChanged = theirs.times.locationChanged
+            moving.previousParentGroup = theirs.previousParentGroup
+            root.modifyGroup(target) { $0.groups.append(moving) }
+        } else {
+            root.modifyGroup(theirs.id) {
+                $0.times.locationChanged = theirs.times.locationChanged
+                $0.previousParentGroup = theirs.previousParentGroup
+            }
+        }
+    }
+
+    func mergeExistingEntry(mine: Entry, theirs: Entry, theirParent: UUID) {
+        guard let currentParent = parentGroupID(of: mine.id) else { return }
+        var result = reconciledEntry(mine: mine, theirs: theirs)
+
+        // Location: the newer LocationChanged decides.
+        var destination = currentParent
+        if isNewer(theirs.times.locationChanged, than: mine.times.locationChanged) {
+            destination = theirParent
+            result.times.locationChanged = theirs.times.locationChanged
+            result.previousParentGroup = theirs.previousParentGroup
+        } else {
+            result.times.locationChanged = mine.times.locationChanged
+            result.previousParentGroup = mine.previousParentGroup
+        }
+
+        if destination == currentParent {
+            root.modifyGroup(currentParent) { g in
+                if let i = g.entries.firstIndex(where: { $0.id == mine.id }) { g.entries[i] = result }
+            }
+        } else {
+            root.modifyGroup(currentParent) { $0.entries.removeAll { $0.id == mine.id } }
+            root.modifyGroup(destination) { $0.entries.append(result) }
+        }
+    }
+
+    /// Chooses the current version and folds everything else into its history.
+    func reconciledEntry(mine: Entry, theirs: Entry) -> Entry {
+        let theirsWins = isNewer(theirs.times.lastModification, than: mine.times.lastModification)
+        var current = theirsWins ? theirs : mine
+        let loser = theirsWins ? mine : theirs
+
+        var candidates = mine.history + theirs.history
+        // Same time + same content means the same version; anything else is kept (including a
+        // real same-time conflict, whose other version lands in history).
+        if !EntryVersion(loser).matches(EntryVersion(current)) {
+            candidates.append(loser)
+        }
+        let combined = Self.uniqueVersions(candidates, excluding: current)
+        if combined == mine.history && !theirsWins {
+            current = mine   // keep our history items exactly as they are
+        } else {
+            current.history = combined
+        }
+        // Like a normal edit, the result respects the (merged) history limits.
+        trimHistory(&current)
+        return current
+    }
+
+    /// History items without their own history, de-duplicated, oldest first (stable for equal times).
+    static func uniqueVersions(_ items: [Entry], excluding current: Entry) -> [Entry] {
+        let currentKey = EntryVersion(current)
+        var kept: [EntryVersion] = []
+        var out: [Entry] = []
+        for var item in items {
+            item.history = []
+            let key = EntryVersion(item)
+            if key.matches(currentKey) || kept.contains(where: { $0.matches(key) }) { continue }
+            kept.append(key)
+            out.append(item)
+        }
+        let order = Dictionary(uniqueKeysWithValues: out.indices.map { ($0, seconds(out[$0].times.lastModification)) })
+        return out.indices.sorted { (order[$0]!, $0) < (order[$1]!, $1) }.map { out[$0] }
+    }
+}
+
+/// Identity of an entry version for de-duplication: its modification second plus its content
+/// (everything except history and timestamps).
+private struct EntryVersion {
+    let stamp: Int64
+    let content: Entry
+
+    init(_ e: Entry) {
+        stamp = seconds(e.times.lastModification)
+        var c = e
+        c.history = []
+        c.times = Times(creation: .distantPast, lastModification: .distantPast, lastAccess: .distantPast,
+                        locationChanged: .distantPast, expiryTime: e.times.expiryTime,
+                        expires: e.times.expires, usageCount: 0)
+        c.previousParentGroup = nil
+        content = c
+    }
+
+    func matches(_ other: EntryVersion) -> Bool { stamp == other.stamp && content == other.content }
+}
+
+// MARK: - Before/after comparison
+
+/// Flat view of a tree: parent and location-independent data for every node.
+private struct NodeSnapshot {
+    enum Payload: Equatable {
+        case entry(Entry)
+        case group(Group)
+    }
+    struct Node {
+        var parent: UUID?
+        var payload: Payload
+    }
+    var nodes: [UUID: Node] = [:]
 
     init(_ root: Group) {
-        rootID = root.id
-        func walk(_ g: Group) {
-            var stripped = g
-            stripped.groups = []
-            stripped.entries = []
-            groups[g.id] = stripped
-            childEntries[g.id] = g.entries.map(\.id)
-            childGroups[g.id] = g.groups.map(\.id)
+        func add(_ g: Group, parent: UUID?) {
+            var props = g
+            props.groups = []
+            props.entries = []
+            props.times.locationChanged = .distantPast
+            props.previousParentGroup = nil
+            nodes[g.id] = Node(parent: parent, payload: .group(props))
             for e in g.entries {
-                entries[e.id] = e
-                parent[e.id] = g.id
-                entryOrder.append(e.id)
+                var data = e
+                data.times.locationChanged = .distantPast
+                data.previousParentGroup = nil
+                nodes[e.id] = Node(parent: g.id, payload: .entry(data))
             }
-            for sub in g.groups {
-                parent[sub.id] = g.id
-                walk(sub)
-            }
+            for sub in g.groups { add(sub, parent: g.id) }
         }
-        walk(root)
+        add(root, parent: nil)
     }
 
-    func groupsPreOrder() -> [UUID] {
-        var out: [UUID] = []
-        func walk(_ id: UUID) {
-            out.append(id)
-            for c in childGroups[id] ?? [] { walk(c) }
+    func difference(from before: NodeSnapshot) -> MergeReport {
+        var report = MergeReport()
+        for (id, now) in nodes {
+            guard let was = before.nodes[id] else { report.added += 1; continue }
+            if was.parent != now.parent { report.moved += 1 }
+            if was.payload != now.payload { report.updated += 1 }
         }
-        walk(rootID)
-        return out
+        report.deleted = before.nodes.keys.filter { nodes[$0] == nil }.count
+        return report
+    }
+}
+
+// MARK: - Tree helpers
+
+private extension Group {
+    func findGroup(_ id: UUID) -> Group? {
+        if self.id == id { return self }
+        for sub in groups {
+            if let hit = sub.findGroup(id) { return hit }
+        }
+        return nil
     }
 
-    /// True if group `id` is `ancestor` or a descendant of it.
-    func isGroup(_ id: UUID, inside ancestor: UUID) -> Bool {
-        var cur: UUID? = id
-        while let c = cur {
-            if c == ancestor { return true }
-            cur = parent[c]
-        }
+    /// Runs `body` on the group with `id` (self included). Returns false if there is no such group.
+    @discardableResult
+    mutating func modifyGroup(_ id: UUID, _ body: (inout Group) -> Void) -> Bool {
+        if self.id == id { body(&self); return true }
+        for i in groups.indices where groups[i].modifyGroup(id, body) { return true }
         return false
     }
 
-    mutating func addGroup(_ g: Group, to p: UUID) {
-        var stripped = g
-        stripped.groups = []
-        stripped.entries = []
-        groups[g.id] = stripped
-        childGroups[g.id] = childGroups[g.id] ?? []
-        childEntries[g.id] = childEntries[g.id] ?? []
-        parent[g.id] = p
-        childGroups[p, default: []].append(g.id)
-    }
-
-    mutating func addEntry(_ e: Entry, to p: UUID) {
-        entries[e.id] = e
-        parent[e.id] = p
-        childEntries[p, default: []].append(e.id)
-        entryOrder.append(e.id)
-    }
-
-    mutating func move(_ id: UUID, to p: UUID) {
-        guard let old = parent[id] else { return }
-        if entries[id] != nil {
-            childEntries[old]?.removeAll { $0 == id }
-            childEntries[p, default: []].append(id)
-        } else {
-            childGroups[old]?.removeAll { $0 == id }
-            childGroups[p, default: []].append(id)
+    /// Removes and returns the descendant group with `id`.
+    mutating func detachGroup(_ id: UUID) -> Group? {
+        if let i = groups.firstIndex(where: { $0.id == id }) { return groups.remove(at: i) }
+        for i in groups.indices {
+            if let hit = groups[i].detachGroup(id) { return hit }
         }
-        parent[id] = p
-    }
-
-    mutating func removeEntry(_ id: UUID) {
-        if let p = parent[id] { childEntries[p]?.removeAll { $0 == id } }
-        entries[id] = nil
-        parent[id] = nil
-    }
-
-    /// Removes an (empty) group.
-    mutating func removeGroup(_ id: UUID) {
-        if let p = parent[id] { childGroups[p]?.removeAll { $0 == id } }
-        groups[id] = nil
-        parent[id] = nil
-        childGroups[id] = nil
-        childEntries[id] = nil
-    }
-
-    func usesIcon(_ icon: UUID) -> Bool {
-        groups.values.contains { $0.customIconID == icon }
-            || entries.values.contains { $0.customIconID == icon || $0.history.contains { $0.customIconID == icon } }
-    }
-
-    func build() -> Group {
-        func make(_ id: UUID) -> Group {
-            var g = groups[id]!
-            g.entries = (childEntries[id] ?? []).compactMap { entries[$0] }
-            g.groups = (childGroups[id] ?? []).filter { groups[$0] != nil }.map(make)
-            return g
-        }
-        return make(rootID)
-    }
-
-    static func diff(before: MergeTree, after: MergeTree) -> MergeReport {
-        var r = MergeReport()
-        for (id, e) in after.entries {
-            guard let old = before.entries[id] else { r.added += 1; continue }
-            if before.parent[id] != after.parent[id] { r.moved += 1 }
-            var a = e, b = old
-            a.times.locationChanged = b.times.locationChanged
-            a.previousParentGroup = b.previousParentGroup
-            if a != b { r.updated += 1 }
-        }
-        for (id, g) in after.groups {
-            guard let old = before.groups[id] else { r.added += 1; continue }
-            if before.parent[id] != after.parent[id] { r.moved += 1 }
-            var a = g, b = old
-            a.times.locationChanged = b.times.locationChanged
-            a.previousParentGroup = b.previousParentGroup
-            if a != b { r.updated += 1 }
-        }
-        r.deleted = before.entries.keys.filter { after.entries[$0] == nil }.count
-            + before.groups.keys.filter { after.groups[$0] == nil }.count
-        return r
+        return nil
     }
 }

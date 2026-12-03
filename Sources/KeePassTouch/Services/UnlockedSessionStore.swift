@@ -9,7 +9,7 @@ import Security
 ///
 /// One Keychain item per database (account = RecentDatabase.id), in the shared access group, readable
 /// only while the device is unlocked and never synced or backed up. It holds the hashed key components
-/// (SHA-256 of the password, the key-file key, the YubiKey response) and the KDF output of the current
+/// (SHA-256 of the password, the key-file key, any challenge-response) and the KDF output of the current
 /// file version, never the plaintext password, and
 /// an expiry that the app keeps in step with its lock timeout. The app deletes it when it locks; the
 /// extension also ignores and deletes it once expired (the app can't run while suspended).

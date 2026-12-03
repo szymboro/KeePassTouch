@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A third-party component (or source of ported logic) acknowledged in Credits & Licenses.
+/// A third-party component or reference acknowledged in Credits & Licenses.
 struct CreditItem: Identifiable, Hashable {
     let name: String
     let author: String
@@ -13,21 +13,7 @@ struct CreditItem: Identifiable, Hashable {
 }
 
 extension CreditItem {
-    private static let gplv3Summary = """
-        A copyleft license: you may use, study, share and modify the software. Distributed copies and \
-        derived works must be licensed under the GPL as well, with their source code made available. \
-        The software is provided without warranty.
-        """
-
     static let all: [CreditItem] = [
-        CreditItem(
-            name: "KeePassDX",
-            author: "Kunzisoft and contributors",
-            license: "GNU GPL v3",
-            usage: "Open source KeePass client for Android. Much of KeePassTouch's database, OTP, password generator and merge logic was ported from its source code.",
-            licenseSummary: gplv3Summary,
-            projectURL: URL(string: "https://github.com/Kunzisoft/KeePassDX")!,
-            licenseURL: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!),
         CreditItem(
             name: "Argon2 reference implementation",
             author: "Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson, Samuel Neves",
@@ -85,7 +71,7 @@ extension CreditItem {
             name: "KeePassXC",
             author: "KeePassXC Team",
             license: "GNU GPL v2 or v3",
-            usage: "Used as a reference for YubiKey challenge-response key derivation and database merge compatibility.",
+            usage: "Reference for file compatibility: the passkey storage format. No KeePassXC code is included.",
             licenseSummary: """
                 Copyleft licenses (GPL version 2 or 3, at your option): you may use, study, share and \
                 modify the software; distributed derived works must remain under the GPL with source \
@@ -109,13 +95,13 @@ struct CreditsView: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("KeePassTouch").font(.headline)
-                    Text("Free and open source software, licensed under the GNU General Public License v3 (GPL-3.0-or-later), as it derives from GPLv3 code.")
+                    Text("Free and open source software, licensed under the MIT License.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 2)
-                Link(destination: URL(string: "https://www.gnu.org/licenses/gpl-3.0.html")!) {
-                    Label("GNU GPL v3", systemImage: "doc.text")
+                Link(destination: URL(string: "https://github.com/szymboro/KeePassTouch/blob/master/LICENSE")!) {
+                    Label("MIT License", systemImage: "doc.text")
                 }
             } header: {
                 Text("License")
