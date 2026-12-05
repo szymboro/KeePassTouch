@@ -16,3 +16,6 @@ DerivedData/
 
 # Raw device screenshots (large; only needed to re-render marketing/out)
 marketing/raw/
+
+# Compiled in CI by .github/scripts/compile_icons.sh
+Resources/Generated/

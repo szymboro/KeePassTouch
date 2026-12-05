@@ -73,6 +73,9 @@ jobs:
       - name: Install xtool
         run: brew install xtool-org/tap/xtool
 
+      - name: Compile app icon asset catalog
+        run: .github/scripts/compile_icons.sh
+
       - name: Generate Xcode project
         run: xtool dev generate-xcode-project
 
