@@ -64,7 +64,7 @@ public struct RemoteConnection: Codable, Identifiable, Hashable, Sendable {
 /// Loads/saves the connection list and secrets.
 public struct RemoteConnectionStore: @unchecked Sendable {
     public static let defaultsKey = "remoteConnections"
-    public static let keychainService = "com.github.szymboro.keepasstouch.webdav"
+    public static let keychainService = "dev.szymonb.keepasstouch.webdav"
 
     public let defaults: UserDefaults
     /// Keychain access group (the runtime App Group identifier); nil in tests.

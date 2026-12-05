@@ -3,15 +3,15 @@ import Foundation
 // Self-contained (Foundation only) so it can be shared verbatim with the main app.
 //
 // Why this exists: when xtool signs the app it re-registers every identifier with Apple under an
-// "XTL-<ID>." prefix: the bundle ID becomes "XTL-ABCD1234.com.github.szymboro.keepasstouch" and the
-// App Group "group.com.github.szymboro.keepasstouch" becomes "group.XTL-ABCD1234.com.github.szymboro.keepasstouch"
+// "XTL-<ID>." prefix: the bundle ID becomes "XTL-ABCD1234.dev.szymonb.keepasstouch" and the
+// App Group "group.dev.szymonb.keepasstouch" becomes "group.XTL-ABCD1234.dev.szymonb.keepasstouch"
 // (see xtool Sources/XKit/Utilities/ProvisioningIdentifiers.swift). The hard-coded group name is then
 // not in the signed entitlements, so UserDefaults(suiteName:) / keychain access groups must use the
 // group that was actually granted.
 
 enum AppGroup {
     /// Group name as written in the .entitlements files.
-    static let declared = "group.com.github.szymboro.keepasstouch"
+    static let declared = "group.dev.szymonb.keepasstouch"
 
     /// The App Group this process is really entitled to (resolved once).
     static var identifier: String { resolved.identifier }

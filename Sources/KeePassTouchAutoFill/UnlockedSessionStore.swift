@@ -14,7 +14,7 @@ import Security
 /// an expiry that the app keeps in step with its lock timeout. The app deletes it when it locks; the
 /// extension also ignores and deletes it once expired (the app can't run while suspended).
 enum UnlockedSessionStore {
-    static let service = "com.github.szymboro.keepasstouch.unlocked-session"
+    static let service = "dev.szymonb.keepasstouch.unlocked-session"
 
     struct Payload: Codable, Sendable {
         var passwordHash: Data?

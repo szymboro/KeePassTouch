@@ -1,5 +1,5 @@
 version: 1
-bundleID: com.github.szymboro.keepasstouch
+bundleID: dev.szymonb.keepasstouch
 product: KeePassTouch
 entitlementsPath: Resources/KeePassTouch.entitlements
 infoPath: Resources/Info.plist

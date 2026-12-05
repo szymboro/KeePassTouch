@@ -76,8 +76,11 @@ jobs:
           echo "Version $version ($build)"
           # The app and its extension must carry the same versions.
           for plist in xtool/.xtool-tmp/KeePassTouch/Info.plist xtool/.xtool-tmp/KeePassTouchAutoFill/Info.plist; do
-            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
-            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
+            # Set fails if the key is missing (our source plists don't define them), so fall back to Add.
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" "$plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $build" "$plist"
           done
 
       - name: Write API key

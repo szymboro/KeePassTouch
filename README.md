@@ -31,7 +31,7 @@ swift test  --build-system native --skip-build
 ```
 
 Configuration lives in `xtool.yml`: the bundle ID, `Resources/Info.plist`, the app icon, the
-entitlements (App Group `group.com.github.szymboro.keepasstouch`, which the app shares with the AutoFill
+entitlements (App Group `group.dev.szymonb.keepasstouch`, which the app shares with the AutoFill
 extension), and the extension itself.
 
 ## AutoFill requires a paid Apple Developer account

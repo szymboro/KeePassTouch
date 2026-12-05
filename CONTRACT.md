@@ -260,7 +260,7 @@ All contract signatures are implemented as written. Additions (all source-compat
 # Phase 2: YubiKey + Nextcloud/WebDAV sync (2026-11-17)
 
 The app is now **KeePassTouch** (targets `KeePassTouch`, `KeePassTouchAutoFill`; bundle ID
-`com.github.szymboro.keepasstouch`; App Group declared `group.com.github.szymboro.keepasstouch`,
+`dev.szymonb.keepasstouch`; App Group declared `group.dev.szymonb.keepasstouch`,
 but ALWAYS use `AppGroup.identifier` at runtime because xtool adds an `XTL-<id>.` prefix).
 Core tests: `swift build --build-system native --product KeePassTouchPackageTests && swift test --build-system native --skip-build`.
 iOS build: `xtool dev build`. xtool is a locally patched build (source: ~/Development/tools/xtool,
@@ -273,12 +273,12 @@ Accent colour: `Color.brandAccent` (amber). Orange is reserved for the brand; us
 - `RecentDatabase.remote: RemoteLocation?` — `{ connectionID: UUID, path: String, etag: String?, lastSynced: Date? }`.
   For remote DBs `bookmark` is empty and `resolvedURL()` returns `SharedStore.remoteCacheURL(for: id)`
   (`<AppGroup container>/RemoteCache/<id>.kdbx`), readable offline by AutoFill.
-- Quick-unlock Keychain item (service `com.github.szymboro.keepasstouch.quickunlock`, account = db id,
+- Quick-unlock Keychain item (service `dev.szymonb.keepasstouch.quickunlock`, account = db id,
   access group = `AppGroup.identifier`, biometry-protected): JSON `{ "password": String?, "yubiKeyResponse": base64? }`.
   `yubiKeyResponse` is present only when `rememberResponse` is on.
 - Server connections: non-secret list in `AppGroup.defaults` key `remoteConnections` (JSON array of
   `RemoteConnection { id: UUID, kind: "nextcloud"|"webdav", name: String, baseURL: String (WebDAV root), username: String }`);
-  secret in Keychain service `com.github.szymboro.keepasstouch.webdav`, account = connection id,
+  secret in Keychain service `dev.szymonb.keepasstouch.webdav`, account = connection id,
   access group = `AppGroup.identifier`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (no biometry, so AutoFill can refresh).
 
 ## Core additions (KeePassCore) — core agent

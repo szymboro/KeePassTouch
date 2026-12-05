@@ -6,7 +6,7 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.github.szymboro.keepasstouch</string>
+		<string>group.dev.szymonb.keepasstouch</string>
 	</array>
 </dict>
 </plist>

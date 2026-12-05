@@ -5,10 +5,10 @@ import Foundation
 
 /// App Group shared by the app and its extensions.
 enum SharedStore {
-    static let appGroup = "group.com.github.szymboro.keepasstouch"
+    static let appGroup = "group.dev.szymonb.keepasstouch"
     static let recentDatabasesKey = "recentDatabases"
     /// Keychain service for biometric quick-unlock items (account = RecentDatabase.id.uuidString).
-    static let quickUnlockService = "com.github.szymboro.keepasstouch.quickunlock"
+    static let quickUnlockService = "dev.szymonb.keepasstouch.quickunlock"
 
     /// Uses the App Group actually granted at install time (xtool prefixes it with "XTL-<team>."), see AppGroup.swift.
     static var defaults: UserDefaults { AppGroup.defaults }
