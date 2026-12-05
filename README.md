@@ -9,6 +9,17 @@ and its files are compatible with [KeePassXC](https://keepassxc.org).
 - **KeePassTouch**: the SwiftUI app (iOS 17+, `@Observable`).
 - **KeePassTouchAutoFill**: a credential provider extension for Password AutoFill.
 
+## Screenshots
+
+<p align="center">
+<img src="docs/screenshots/1-vault.jpg" width="260" alt="Vault">
+<img src="docs/screenshots/2-autofill.jpg" width="260" alt="AutoFill">
+<img src="docs/screenshots/3-faceid.jpg" width="260" alt="Face ID unlock">
+<img src="docs/screenshots/4-totp.jpg" width="260" alt="2FA codes">
+<img src="docs/screenshots/5-generator.jpg" width="260" alt="Password generator">
+<img src="docs/screenshots/6-sync.jpg" width="260" alt="Nextcloud sync">
+</p>
+
 ## Building
 
 The project is a Swift package built with [xtool](https://github.com/xtool-org/xtool). You don't need

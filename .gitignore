@@ -13,3 +13,6 @@ DerivedData/
 /.claude/worktrees/
 
 *.p8
+
+# Raw device screenshots (large; only needed to re-render marketing/out)
+marketing/raw/
