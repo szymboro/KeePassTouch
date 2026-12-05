@@ -5,11 +5,11 @@ import UIKit
 /// Principal class of the AutoFill Credential Provider extension (NSExtensionPrincipalClass).
 /// The explicit ObjC name keeps the Info.plist value independent of the Swift module name.
 @objc(CredentialProviderViewController)
-final class CredentialProviderViewController: ASCredentialProviderViewController {
+public final class CredentialProviderViewController: ASCredentialProviderViewController {
     private let model = AutoFillModel()
     private var hosting: UIHostingController<AutoFillRootView>?
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
         AutoFillLog.log.info("viewDidLoad")
         model.actions = makeActions()
@@ -89,13 +89,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: Credential list
 
-    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+    public override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         AutoFillLog.log.info("prepareCredentialList")
         start(.credentialList(services: serviceIdentifiers.map(\.identifier)))
     }
 
     /// Called instead of prepareCredentialList(for:) when the page also accepts a passkey.
-    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
+    public override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
                                         requestParameters: ASPasskeyCredentialRequestParameters) {
         AutoFillLog.log.info("prepareCredentialList(requestParameters:) rp=\(requestParameters.relyingPartyIdentifier, privacy: .public)")
         let passkeys = PasskeyAssertionRequest(relyingParty: requestParameters.relyingPartyIdentifier,
@@ -105,14 +105,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     @available(iOS 18.0, *)
-    override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+    public override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         start(.oneTimeCodeList(services: serviceIdentifiers.map(\.identifier)))
     }
 
     // MARK: QuickType suggestions
 
     /// Fills straight away while the database is unlocked in the app; otherwise the system shows our UI.
-    override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+    public override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
         AutoFillLog.log.info("provideCredentialWithoutUserInteraction(request)")
         guard let kind = provideKind(for: credentialRequest) else {
             extensionContext.cancelRequest(withError: ASExtensionError(.failed))
@@ -121,7 +121,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         provideSilently(record: credentialRequest.credentialIdentity.recordIdentifier, kind: kind)
     }
 
-    override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
+    public override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
         provideSilently(record: credentialIdentity.recordIdentifier, kind: .password)
     }
 
@@ -148,7 +148,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
-    override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+    public override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
         AutoFillLog.log.info("prepareInterfaceToProvideCredential(request)")
         guard let kind = provideKind(for: credentialRequest),
               let (databaseID, entryID) = parseRecordIdentifier(credentialRequest.credentialIdentity.recordIdentifier) else {
@@ -158,7 +158,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         start(.provide(databaseID: databaseID, entryID: entryID, kind: kind))
     }
 
-    override func prepareInterfaceToProvideCredential(for credentialIdentity: ASPasswordCredentialIdentity) {
+    public override func prepareInterfaceToProvideCredential(for credentialIdentity: ASPasswordCredentialIdentity) {
         guard let (databaseID, entryID) = parseRecordIdentifier(credentialIdentity.recordIdentifier) else {
             extensionContext.cancelRequest(withError: ASExtensionError(.credentialIdentityNotFound))
             return
@@ -181,7 +181,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: Passkey registration
 
-    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+    public override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
         AutoFillLog.log.info("prepareInterface(forPasskeyRegistration:)")
         guard let request = registrationRequest as? ASPasskeyCredentialRequest,
               let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity else {
@@ -196,7 +196,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: Configuration
 
-    override func prepareInterfaceForExtensionConfiguration() {
+    public override func prepareInterfaceForExtensionConfiguration() {
         start(.configuration)
     }
 }
